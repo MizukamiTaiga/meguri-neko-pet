@@ -21,6 +21,7 @@ import math
 import os
 import random
 import sys
+import time
 
 from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, QRect, QRectF
 from PySide6.QtGui import QPixmap, QCursor, QAction, QActionGroup, QIcon, QPainter
@@ -30,10 +31,14 @@ from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMenu, QSlider
 BASE = os.path.dirname(os.path.abspath(__file__))
 SPRITES = os.path.join(BASE, "sprites")
 
-STATE_FPS = {"idle": 3, "walk": 8, "sit": 2, "sleep": 1, "happy": 6, "drag": 1,
+STATE_FPS = {"idle": 3, "walk": 20, "sit": 2, "sleep": 1, "happy": 6, "drag": 1,
              "topidle": 3, "topwalk": 12, "toppunch": 1,
              "fall": 6, "land": 15}
 FALL_MIN = 30  # これより低い所からは、落下と着地の姿勢にしない（px）
+GRAVITY = 2600  # 落下の加速度（px/秒²）。大きくすると速く落ちる
+# 歩きの絵の1周で、地面に着いた足が後ろへ動く速さから出した進む距離（絵の幅に対する割合）。
+# この分だけ、コマが替わる時に窓を進める。こうすると接地した足が滑らない（motion_test.py の walk: 歩幅88、接地64%）
+WALK_CYCLE = 88 / 0.64 / 1330
 ACT_FPS = 15  # しぐさ（act〜 / topact〜）のコマの速さ
 SIZES = {"小": 120, "中": 160, "大": 220}
 SIZE_MIN, SIZE_MAX = 80, 420  # バーで変えられる幅（元の絵は 640px なので、これ以上はぼやける）
@@ -99,8 +104,9 @@ class Pet(QLabel):
         self.frame_idx = 0
         self.facing = 1  # 1=右向き, -1=左向き
         self.side = False  # 横向きの絵を出しているか（正面なら False）
-        self.vy = 0.0
+        self.fall_start = None  # 落ち始めの (時刻, 足元の位置)
         self.hop = 0
+        self.walk_x = 0.0
         self.state_until = 0
         self.tick_count = 0
         self.idle_seconds = 0.0
@@ -131,6 +137,9 @@ class Pet(QLabel):
         self.tick_timer = QTimer(self)
         self.tick_timer.timeout.connect(self.tick)
         self.tick_timer.start(50)
+        self.fall_timer = QTimer(self)  # 落下だけは細かく動かす
+        self.fall_timer.setTimerType(Qt.PreciseTimer)
+        self.fall_timer.timeout.connect(self.fall_step)
         self.click_timer = QTimer(self)
         self.click_timer.timeout.connect(self.watch_click)
         self.set_state("idle", 3)
@@ -141,6 +150,24 @@ class Pet(QLabel):
         screen = QApplication.primaryScreen().availableGeometry()
         foot_margin = round(self.width() * 52 / 640)  # 足元より下の余白（絵の高さは違っても、下の余白は同じ。SPRITES.md）
         return screen.bottom() - self.height() + 1 + foot_margin
+
+    # タスクバーモードの位置も実画素で扱う（Qt の座標は画面の間に隙間ができ、またぐと窓が飛ぶ）
+    def scale(self):
+        return QApplication.primaryScreen().devicePixelRatio()
+
+    def work_px(self):
+        """主モニタの、タスクバーを除いた範囲（実画素）"""
+        if sys.platform != "win32":
+            return QApplication.primaryScreen().availableGeometry()
+        import ctypes.wintypes
+        r = ctypes.wintypes.RECT()
+        ctypes.windll.user32.SystemParametersInfoW(0x30, 0, ctypes.byref(r), 0)  # SPI_GETWORKAREA
+        return QRect(r.left, r.top, r.right - r.left, r.bottom - r.top)
+
+    def ground_px(self):
+        """足がタスクバーの上に来る時の、窓の上端（実画素）"""
+        r = self.window_rect()
+        return self.work_px().bottom() + 1 - r.height() + round(r.width() * 52 / 640)
 
     def ground_to(self, y):
         pass  # 位置決めは move 側で一括管理（将来の窓上座り用フック）
@@ -153,7 +180,7 @@ class Pet(QLabel):
         self.frame_idx = 0
         self.state_until = self.tick_count + int(seconds * 20)
         fps = ACT_FPS if self.is_act() else STATE_FPS.get(state, 4)
-        self.anim_timer.setInterval(max(60, int(1000 / fps)))
+        self.anim_timer.setInterval(max(30, int(1000 / fps)))
         self.apply_frame()
 
     def is_act(self):
@@ -195,12 +222,16 @@ class Pet(QLabel):
         pm.setDevicePixelRatio(dpr)
         if flip:
             pm = pm.transformed(__import__("PySide6.QtGui", fromlist=["QTransform"]).QTransform().scale(-1, 1))
+        old = self.window_rect() if self.isVisible() else None
         self.setPixmap(pm)
-        old_h = self.height()
         self.resize(pm.deviceIndependentSize().toSize())
+        if old is None:
+            return
         # 落下の絵は縦に長い。つまんでいる時以外は、足元を動かさず上に伸び縮みさせる
-        if self.drag_offset is None and self.height() != old_h:
-            self.move(self.x(), self.y() + old_h - self.height())
+        new = self.window_rect()
+        y = old.y() if self.drag_offset is not None else old.y() + old.height() - new.height()
+        if (new.x(), new.y()) != (old.x(), y):
+            self.move_px(old.x(), y)
 
     def next_frame(self):
         if self.state == "toppunch":
@@ -213,70 +244,99 @@ class Pet(QLabel):
             self.set_state("idle", random.uniform(1.5, 3))  # 着地し終わったら正面に戻る
             return
         self.apply_frame()
+        if self.state == "walk" and self.mode == "taskbar":
+            self.walk_step()
+
+    def walk_step(self):
+        """コマが1つ進んだ分だけ窓を進める（接地した足が地面の同じ所に残る）"""
+        if self.drag_offset is not None or self.fall_timer.isActive() or self.hop:
+            return
+        r, work = self.window_rect(), self.work_px()
+        if abs(self.walk_x - r.x()) > 3:  # 歩き以外で動いた後は今の場所から。1〜2pxは Qt の座標の丸めなので無視する
+            self.walk_x = float(r.x())
+        step = WALK_CYCLE / len(self.frames["walk"]) * self.display_w * self.scale()
+        x = self.walk_x + self.facing * step
+        if (x < work.left() and self.facing < 0) or (x + r.width() > work.right() + 1 and self.facing > 0):
+            self.facing *= -1
+            x = self.walk_x + self.facing * step
+            self.apply_frame()
+        self.walk_x = x
+        self.move_px(round(x), self.ground_px())
+        self.repaint()  # 絵と位置を同時に替える
 
     # ---------- ふるまい ----------
+    def start_fall(self):
+        high = self.ground_px() - self.window_rect().y() > FALL_MIN * self.scale()
+        if self.state not in ("fall", "sleep") and high and "fall" in self.frames:
+            self.set_state("fall", 9999)  # お尻と後ろ足としっぽを上、前足を下へ（正面）
+        r = self.window_rect()
+        self.fall_start = (time.perf_counter(), r.x(), r.y() + r.height())
+        self.fall_timer.start(10)
+
+    def fall_step(self):
+        """重力で落ちる。落ち始めからの時間で位置を決める（タイマーがずれても速さは変わらない）"""
+        if self.mode != "taskbar" or self.drag_offset is not None:
+            self.fall_timer.stop()
+            return
+        t0, x0, bottom0 = self.fall_start
+        r, work, ground = self.window_rect(), self.work_px(), self.ground_px()
+        t = time.perf_counter() - t0
+        ny = min(ground, round(bottom0 + GRAVITY * self.scale() * t * t / 2) - r.height())
+        # 主モニタの横からはみ出た所で放した時は、落ちながら内側へ寄る（見えない所に着地しない）
+        tx = max(work.left(), min(x0, work.right() + 1 - r.width()))
+        f = max(0.0, min(1.0, (ny + r.height() - bottom0) / max(1, ground + r.height() - bottom0)))
+        self.move_px(round(x0 + (tx - x0) * f), ny)
+        if ny >= ground:
+            self.fall_timer.stop()
+            if self.state == "fall":
+                self.set_state("land", 9999)
+                self.move_px(self.window_rect().x(), self.ground_px())
+            elif self.state != "sleep":
+                self.set_state("idle", 2)
+
     def tick(self):
         self.tick_count += 1
         now = self.tick_count
         if self.mode == "free":
             self.tick_free()
             return
-        ground = self.ground_y()
+        r, ground = self.window_rect(), self.ground_px()
 
-        # 落下
-        if self.drag_offset is None and self.hop == 0 and self.y() < ground:
-            if self.state not in ("fall", "sleep") and ground - self.y() > FALL_MIN and "fall" in self.frames:
-                self.set_state("fall", 9999)  # お尻と後ろ足としっぽを上、前足を下へ（正面）
-                ground = self.ground_y()
-            self.vy += 1.6
-            ny = min(ground, int(self.y() + self.vy))
-            self.move(self.x(), ny)
-            if ny >= ground:
-                self.vy = 0
-                if self.state == "fall":
-                    self.set_state("land", 9999)
-                    self.move(self.x(), self.ground_y())
-                elif self.state != "sleep":
-                    self.set_state("idle", 2)
+        # 落下（動かすのは fall_step）
+        if self.drag_offset is None and self.hop == 0 and r.y() < ground:
+            if not self.fall_timer.isActive():
+                self.start_fall()
             return
-        self.vy = 0
-        if self.drag_offset is None and self.y() > ground:
-            self.move(self.x(), ground)
+        if self.drag_offset is None and r.y() > ground:
+            self.move_px(r.x(), ground)
 
         # ジャンプ（なでられ）
         if self.hop > 0:
-            phase = self.hop
-            dy = -int(10 * abs(__import__("math").sin(phase / 6.0)))
-            self.move(self.x(), ground + dy)
+            dy = -int(10 * self.scale() * abs(math.sin(self.hop / 6.0)))
             self.hop -= 1
-            if self.hop == 0:
-                self.move(self.x(), ground)
+            self.move_px(r.x(), ground + (dy if self.hop else 0))
 
         if self.state in ("drag", "land"):
             return  # 着地の動きは next_frame が終わらせる
 
-        # カーソル追従モード
+        # カーソル追従モード（進むのは walk_step。遠い時は足を速く回す）
         if now < self.follow_until:
-            cx = QCursor.pos().x()
-            dx = cx - (self.x() + self.width() // 2)
-            if abs(dx) > 30:
+            r = self.window_rect()
+            k = self.scale()
+            dx = cursor_px().x() - (r.x() + r.width() // 2)
+            if abs(dx) > 30 * k:
                 self.facing = 1 if dx > 0 else -1
                 if self.state != "walk":
                     self.set_state("walk", 1)
-                step = max(2, min(7, abs(dx) // 14))
-                self.move(self.x() + self.facing * step, ground)
+                ms = 30 if abs(dx) > 200 * k else 1000 // STATE_FPS["walk"]
+                if self.anim_timer.interval() != ms:
+                    self.anim_timer.setInterval(ms)
             elif self.state == "walk":
                 self.set_state("idle", 2)
             return
 
-        # 歩行
+        # 歩行（進むのは walk_step）
         if self.state == "walk":
-            nx = self.x() + self.facing * 3
-            screen = QApplication.primaryScreen().availableGeometry()
-            if nx < screen.left() or nx + self.width() > screen.right():
-                self.facing *= -1
-                nx = self.x() + self.facing * 3
-            self.move(nx, ground)
             if now >= self.state_until:
                 self.set_state(random.choice(["idle", "sit"]), random.uniform(2, 5))
             return
@@ -311,8 +371,8 @@ class Pet(QLabel):
                 self.show_free_menu(e.globalPosition().toPoint())
             return
         if e.button() == Qt.LeftButton:
-            self.press_pos = e.globalPosition().toPoint()
-            self.drag_offset = e.globalPosition().toPoint() - self.pos()
+            self.press_pos = cursor_px()
+            self.drag_offset = self.press_pos - self.window_rect().topLeft()
             self.moved = False
             self.hop = 0  # つかんだらジャンプは中止
         elif e.button() == Qt.RightButton:
@@ -320,12 +380,13 @@ class Pet(QLabel):
 
     def mouseMoveEvent(self, e):
         if self.drag_offset is not None and e.buttons() & Qt.LeftButton:
-            p = e.globalPosition().toPoint()
-            if (p - self.press_pos).manhattanLength() > 6:
+            p = cursor_px()
+            if (p - self.press_pos).manhattanLength() > 6 * self.scale():
                 self.moved = True
                 if self.state != "drag":
                     self.set_state("drag", 9999, self.side)
-            self.move(p - self.drag_offset)
+            q = p - self.drag_offset
+            self.move_px(q.x(), q.y())
 
     def mouseReleaseEvent(self, e):
         if e.button() == Qt.LeftButton:
@@ -440,7 +501,7 @@ class Pet(QLabel):
         self.force_sleep = False
         self.follow_until = 0
         self.hop = 0
-        self.vy = 0.0
+        self.fall_timer.stop()
         self.drag_offset = None
         self.target = None
         self.menu_open = False
@@ -601,7 +662,7 @@ class Pet(QLabel):
         self.display_w = w
         self.apply_frame()
         if self.mode == "taskbar":
-            self.move(self.x(), self.ground_y())
+            self.move_px(self.window_rect().x(), self.ground_px())
 
 
 def main():
