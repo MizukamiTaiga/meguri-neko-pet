@@ -4,6 +4,17 @@
 絵は、巡ねこの 3D モデルから Blender で描いた 2D の画像（`sprites/`）。
 3D モデルそのものは入っていない。
 
+## かんたんな始め方（Python を入れない）
+
+`meguri-neko-pet-win64.zip` を使う場合：
+
+1. ダウンロードした ZIP を右クリック →「プロパティ」→ 下の「許可する」にチェック →「OK」
+   （**展開する前に**行う。しないと、Windows の Smart App Control が起動を止めることがある）
+2. ZIP を右クリック →「すべて展開」
+3. 展開したフォルダの `巡ねこを起動.bat` をダブルクリック
+
+終了は、ねこを右クリック →「終了」。消す時は、フォルダごと削除する。
+
 ## 起動方法（Windows）
 
 1. Python 3.11 以降を入れる（python.org か Microsoft Store）
@@ -49,6 +60,7 @@
 
 - `pet.py` … 本体
 - `run.bat` … 起動用
+- `make_portable.py` … Python を入れない人向けの ZIP を作る
 - `sprites/` … 画像（状態_連番.png）
 - `SPRITES.md` … 画像の仕様
 
