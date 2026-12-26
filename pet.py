@@ -94,7 +94,7 @@ class Pet(QLabel):
         super().__init__()
         self.frames = load_frames()
         if not self.frames.get("idle"):
-            raise SystemExit("sprites/idle_*.png が見つからない。先に generate_sprites.py を実行して。")
+            raise SystemExit("sprites/idle_*.png が見つからない。sprites フォルダごと置き直して。")
         self.setWindowFlags(
             Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool
         )

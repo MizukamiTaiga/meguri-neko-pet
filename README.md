@@ -51,8 +51,6 @@
 - `run.bat` … 起動用
 - `sprites/` … 画像（状態_連番.png）
 - `SPRITES.md` … 画像の仕様
-- `generate_sprites.py` … 開発初期の仮の絵を作るスクリプト（Pillow 使用）。
-  **実行すると `sprites/` の画像がすべて消えて、仮の絵に置き換わるので、実行しないこと**
 
 ## 画像の利用条件
 
