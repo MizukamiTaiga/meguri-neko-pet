@@ -9,6 +9,7 @@
   左クリック      : なでる（喜ぶ＋小ジャンプ）
   ドラッグ        : つかんで移動、離すと落ちる
   ダブルクリック  : 10秒間カーソルを追いかける
+  連打            : 怒って画面の手前へ大ジャンプし、しばらく不機嫌になる
   右クリック      : メニュー（モード、寝る/起きる、大きさ、終了）
 
 モード（右クリックメニューか、通知領域の猫アイコンで切り替え）:
@@ -24,16 +25,31 @@ import sys
 import time
 
 from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, QRect, QRectF
-from PySide6.QtGui import QPixmap, QCursor, QAction, QActionGroup, QIcon, QPainter
+from PySide6.QtGui import QPixmap, QCursor, QAction, QActionGroup, QBitmap, QIcon, QPainter, QRegion
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMenu, QSlider, QSystemTrayIcon,
                                QWidget, QWidgetAction)
 
 BASE = os.path.dirname(os.path.abspath(__file__))
 SPRITES = os.path.join(BASE, "sprites")
+SOUNDS = os.path.join(BASE, "sounds")
+
+# ---------- 怒って大ジャンプ（ここの数字で調整する） ----------
+RAGE_CLICKS = 5       # 何回続けてクリックしたら怒るか
+RAGE_GAP = 0.25       # 連打とみなすクリックの間隔（秒）。これより空いたら数え直す
+RAGE_MARK = 0.3       # 怒りマークを出す「溜め」（秒）
+RAGE_JUMP = 0.4       # 手前へ飛んでくる時間（秒）
+RAGE_EASE = 3         # 飛び方。大きいほど、最初ゆっくり→最後に一気に
+RAGE_SCALE = 4.5      # いちばん大きい時の倍率
+RAGE_HEIGHT = 0.6     # いちばん大きい時の猫の高さの上限（画面の高さに対する割合）
+RAGE_SHAKE = 6        # 着地の揺れ幅（px）
+RAGE_SHAKE_TIME = 0.16  # 揺れる時間（秒）
+RAGE_BACK = 0.18      # 元の大きさに戻る時間（秒）
+GRUMPY_TIME = 10.0    # 不機嫌の長さ（秒）。この間は怒らない
 
 STATE_FPS = {"idle": 3, "walk": 20, "sit": 2, "sleep": 1, "happy": 6, "drag": 1,
              "topidle": 3, "topwalk": 12, "toppunch": 1,
-             "fall": 6, "land": 15}
+             "fall": 6, "land": 15,
+             "angry": 1, "grumpy": 2}
 FALL_MIN = 30  # これより低い所からは、落下と着地の姿勢にしない（px）
 GRAVITY = 2600  # 落下の加速度（px/秒²）。大きくすると速く落ちる
 # 歩きの絵の1周で、地面に着いた足が後ろへ動く速さから出した進む距離（絵の幅に対する割合）。
@@ -89,6 +105,90 @@ def cursor_px():
     return QPoint(pt.x, pt.y)
 
 
+def monitor_px(rect):
+    """rect がある画面の（全体, タスクバーを除いた範囲）。実画素"""
+    if sys.platform != "win32":
+        s = QApplication.screenAt(rect.center()) or QApplication.primaryScreen()
+        return s.geometry(), s.availableGeometry()
+    import ctypes
+    import ctypes.wintypes as w
+
+    class Info(ctypes.Structure):
+        _fields_ = [("size", w.DWORD), ("full", w.RECT), ("work", w.RECT), ("flags", w.DWORD)]
+    u = ctypes.windll.user32
+    u.MonitorFromRect.restype = w.HMONITOR
+    u.GetMonitorInfoW.argtypes = [w.HMONITOR, ctypes.POINTER(Info)]
+    r = w.RECT(rect.x(), rect.y(), rect.x() + rect.width(), rect.y() + rect.height())
+    info = Info(size=ctypes.sizeof(Info))
+    u.GetMonitorInfoW(u.MonitorFromRect(ctypes.byref(r), 2), ctypes.byref(info))  # 2 = いちばん近い画面
+    return tuple(QRect(q.left, q.top, q.right - q.left, q.bottom - q.top) for q in (info.full, info.work))
+
+
+def play_sound(name):
+    """sounds/ の wav を鳴らす（待たない）。ファイルが無い・鳴らせない時は、音なしで続ける"""
+    path = os.path.join(SOUNDS, name + ".wav")
+    if sys.platform != "win32" or not os.path.exists(path):
+        return
+    try:
+        import winsound
+        winsound.PlaySound(path, winsound.SND_FILENAME | winsound.SND_ASYNC | winsound.SND_NODEFAULT)
+    except (ImportError, RuntimeError):
+        pass
+
+
+@functools.lru_cache(maxsize=16)
+def visible_box(path):
+    """絵の中で、猫が描かれている範囲（絵の幅を 1 とした値）"""
+    img = load_pixmap(path).toImage()
+    box = QRegion(QBitmap.fromImage(img.createAlphaMask())).boundingRect()
+    w = img.width()
+    return QRectF(box.x() / w, box.y() / w, box.width() / w, box.height() / w)
+
+
+class RageOverlay(QWidget):
+    """怒りマークと、拡大した猫を描く窓。最初から最大の大きさで置き、動かさない（着地の揺れだけ動かす）"""
+    def __init__(self):
+        super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus)
+        self.setAttribute(Qt.WA_TranslucentBackground)
+        self.setAttribute(Qt.WA_ShowWithoutActivating)
+        self.area = QRect()
+        self.pm = None
+        self.rect_px = QRectF()
+
+    def place(self, area, screen):
+        """area（実画素）に置く"""
+        self.area = area
+        self.pm = None
+        self.winId()
+        self.windowHandle().setScreen(screen)
+        d = screen.devicePixelRatio() if sys.platform == "win32" else 1
+        self.resize(math.ceil(area.width() / d), math.ceil(area.height() / d))
+        self.shift(0, 0, True)
+        self.show()
+        self.shift(0, 0, True)  # 拡大率の違う画面へ移ると、大きさが変わることがある
+
+    def shift(self, dx, dy, size=False):
+        if sys.platform != "win32":
+            self.move(self.area.x() + dx, self.area.y() + dy)
+            return
+        import ctypes
+        ctypes.windll.user32.SetWindowPos(int(self.winId()), 0, self.area.x() + dx, self.area.y() + dy,
+                                          self.area.width(), self.area.height(), 0x0010 if size else 0x0015)
+
+    def draw(self, pm, rect):
+        self.pm, self.rect_px = pm, rect
+        self.repaint()
+
+    def paintEvent(self, e):
+        painter = QPainter(self)
+        if self.pm is not None:
+            painter.setRenderHint(QPainter.SmoothPixmapTransform)
+            k = 1 / self.devicePixelRatioF() if sys.platform == "win32" else 1
+            painter.scale(k, k)
+            painter.drawPixmap(self.rect_px.translated(-self.area.x(), -self.area.y()), self.pm, QRectF(self.pm.rect()))
+        painter.end()
+
+
 class Pet(QLabel):
     def __init__(self):
         super().__init__()
@@ -125,6 +225,12 @@ class Pet(QLabel):
         self.look_at = 0           # 次に見上げる時刻（tick）
         self.last_act = None
         self.passthrough = False
+        self.click_count = 0       # 連打の数
+        self.click_time = 0        # 前のクリックを押した時刻（ミリ秒）
+        self.press_time = 0
+        self.rage = None           # 怒りの演出の途中なら、その中身
+        self.grumpy_until = 0.0    # 不機嫌が終わる時刻
+        self.overlay = RageOverlay()
         self.paw = self.find_paw()
         self.apply_frame()
         self.ground_to(self.ground_y())
@@ -142,6 +248,9 @@ class Pet(QLabel):
         self.fall_timer.timeout.connect(self.fall_step)
         self.click_timer = QTimer(self)
         self.click_timer.timeout.connect(self.watch_click)
+        self.rage_timer = QTimer(self)
+        self.rage_timer.setTimerType(Qt.PreciseTimer)
+        self.rage_timer.timeout.connect(self.rage_step)
         self.set_state("idle", 3)
         self.make_tray()
 
@@ -173,6 +282,8 @@ class Pet(QLabel):
         pass  # 位置決めは move 側で一括管理（将来の窓上座り用フック）
 
     def set_state(self, state, seconds, side=False):
+        if self.grumpy() and state in ("idle", "happy", "topidle") and "grumpy" in self.frames:
+            state, side = "grumpy", False  # 不機嫌の間は、なでても喜ばない
         if state not in self.frames:
             state = "idle"
         self.state = state
@@ -297,6 +408,8 @@ class Pet(QLabel):
     def tick(self):
         self.tick_count += 1
         now = self.tick_count
+        if self.rage:
+            return
         if self.mode == "free":
             self.tick_free()
             return
@@ -318,6 +431,14 @@ class Pet(QLabel):
 
         if self.state in ("drag", "land"):
             return  # 着地の動きは next_frame が終わらせる
+
+        # 不機嫌（その場で動かない。メニューで寝かせた時だけは寝る）
+        if self.grumpy() and self.state != "sleep":
+            if self.state != "grumpy":
+                self.set_state("idle", 1)
+            return
+        if self.state == "grumpy":
+            self.set_state("idle", 2)
 
         # カーソル追従モード（進むのは walk_step。遠い時は足を速く回す）
         if now < self.follow_until:
@@ -364,14 +485,127 @@ class Pet(QLabel):
                 else:
                     self.set_state("idle", random.uniform(2, 5))
 
+    # ---------- 怒って大ジャンプ ----------
+    def grumpy(self):
+        return time.perf_counter() < self.grumpy_until
+
+    def count_click(self):
+        """離した時に呼ぶ。押した時刻の間隔が短いまま続いたら True（ドラッグは数えない）"""
+        dragged = self.moved or (self.press_pos is not None
+                                 and (cursor_px() - self.press_pos).manhattanLength() > 6 * self.scale())
+        if dragged or self.grumpy():
+            self.click_count = 0
+            return False
+        quick = self.press_time - self.click_time <= RAGE_GAP * 1000
+        self.click_count = self.click_count + 1 if quick else 1
+        self.click_time = self.press_time
+        return self.click_count >= RAGE_CLICKS
+
+    def start_rage(self):
+        self.click_count = 0
+        self.follow_until = 0      # 追いかけるのもやめる
+        self.force_sleep = False
+        self.hop = 0
+        self.target = None
+        self.fall_timer.stop()
+        self.set_passthrough(False)
+        self.set_state("angry", 9999)
+        free = self.mode == "free"
+        r = self.window_rect()
+        if not free:
+            self.move_px(r.x(), self.ground_px())
+            r = self.window_rect()
+        jump = self.frames.get("angryjump") or self.frames[self.state]
+        pm, path = jump[0], list.__getitem__(jump, 0)
+        full, work = monitor_px(r)
+        # 絵の枠: 今の大きさ → いちばん大きい時。足元（自由探索では中心）をそろえ、猫が画面から出ないように寄せる
+        w, ratio, box = r.width(), pm.height() / pm.width(), visible_box(path)
+        h = w * ratio
+        small = QRectF(r.x(), r.y() + (r.height() - h) / (2 if free else 1), w, h)
+        k = max(1.0, min(RAGE_SCALE, RAGE_HEIGHT * full.height() / max(1, box.height() * w)))
+        foot = 0 if free else w * 52 / 640
+        cy = small.center().y() if free else small.bottom() - foot - (h / 2 - foot) * k
+        big = QRectF(small.center().x() - w * k / 2, cy - h * k / 2, w * k, h * k)
+        x0, x1 = big.x() + box.left() * w * k, big.x() + box.right() * w * k
+        y0, y1 = big.y() + box.top() * w * k, big.y() + box.bottom() * w * k
+        big.translate(max(0, work.left() - x0) or min(0, work.right() + 1 - x1),
+                      max(0, work.top() - y0) or min(0, work.bottom() + 1 - y1))
+        # 怒りマーク: 頭の上
+        head = visible_box(list.__getitem__(self.frames[self.state], 0))
+        m = w * 0.26
+        mark = QRectF(small.center().x() - m / 2 + w * 0.1, small.y() + head.top() * w - m * 0.85, m, m)
+        mark.moveTop(max(mark.y(), full.top()))
+        area = small.united(big).united(mark).adjusted(-8, -8 - big.height() * 0.1, 8, 8).toAlignedRect()
+        self.rage = {"t0": None, "phase": "mark", "pm": pm, "small": small, "big": big,
+                     "top": box.top(), "limit": full.top()}
+        self.overlay.place(area, self.screen())
+        marks = self.frames.get("angrymark")
+        self.overlay.draw(marks[0] if marks else None, mark)
+        self.rage["t0"] = time.perf_counter()
+        self.rage_timer.start(10)
+
+    def rage_step(self):
+        """溜め → 飛んでくる → 着地で揺れる → 元の大きさ、の順。時刻で決めるので、処理が遅れても長さは変わらない"""
+        g = self.rage
+        t = time.perf_counter() - g["t0"] - RAGE_MARK
+        if t < 0:
+            return
+        if g["phase"] == "mark":
+            g["phase"] = "jump"
+            g["t0"] = time.perf_counter() - RAGE_MARK
+            t = 0.0
+            self.overlay.draw(g["pm"], g["small"])
+            self.setWindowOpacity(0)  # 元の猫は隠す（窓の位置は動かさない）
+            play_sound("angryjump")
+        small, big = g["small"], g["big"]
+        lift = 0.0
+        if t < RAGE_JUMP:
+            f = t / RAGE_JUMP
+            lift = math.sin(math.pi * f) * big.height() * 0.1
+            f = f ** RAGE_EASE
+        elif t < RAGE_JUMP + RAGE_SHAKE_TIME:
+            f = 1.0
+            if g["phase"] == "jump":
+                g["phase"] = "shake"
+                play_sound("angryland")
+            u = (t - RAGE_JUMP) / RAGE_SHAKE_TIME
+            a = RAGE_SHAKE * self.devicePixelRatioF() * (1 - u)
+            self.overlay.shift(round(a * math.sin(u * 6 * math.pi)), round(a * math.cos(u * 6 * math.pi)))
+        elif t < RAGE_JUMP + RAGE_SHAKE_TIME + RAGE_BACK:
+            if g["phase"] != "back":
+                g["phase"] = "back"
+                self.overlay.shift(0, 0)
+            f = (1 - (t - RAGE_JUMP - RAGE_SHAKE_TIME) / RAGE_BACK) ** 2
+        else:
+            self.end_rage()
+            return
+        mix = lambda a, b: a + (b - a) * f
+        # 上へ跳ねる分は、頭が画面の上に切れない所まで
+        lift = min(lift, max(0.0, mix(small.y(), big.y()) + g["top"] * mix(small.width(), big.width()) - g["limit"]))
+        self.overlay.draw(g["pm"], QRectF(mix(small.x(), big.x()), mix(small.y(), big.y()) - lift,
+                                          mix(small.width(), big.width()), mix(small.height(), big.height())))
+
+    def end_rage(self):
+        """不機嫌になって、元の猫に戻る"""
+        self.rage_timer.stop()
+        self.rage = None
+        self.grumpy_until = time.perf_counter() + GRUMPY_TIME
+        self.set_state("idle", 1)
+        self.setWindowOpacity(1)
+        self.overlay.hide()
+
     # ---------- 入力 ----------
     def mousePressEvent(self, e):
+        if self.rage:
+            return
+        if e.button() == Qt.LeftButton:
+            self.press_time = e.timestamp()
+            self.press_pos = cursor_px()
         if self.mode == "free":
             if e.button() == Qt.RightButton:
                 self.show_free_menu(e.globalPosition().toPoint())
             return
         if e.button() == Qt.LeftButton:
-            self.press_pos = cursor_px()
             self.drag_offset = self.press_pos - self.window_rect().topLeft()
             self.moved = False
             self.hop = 0  # つかんだらジャンプは中止
@@ -379,6 +613,8 @@ class Pet(QLabel):
             self.show_menu(e.globalPosition().toPoint())
 
     def mouseMoveEvent(self, e):
+        if self.rage:
+            return
         if self.drag_offset is not None and e.buttons() & Qt.LeftButton:
             p = cursor_px()
             if (p - self.press_pos).manhattanLength() > 6 * self.scale():
@@ -389,7 +625,15 @@ class Pet(QLabel):
             self.move_px(q.x(), q.y())
 
     def mouseReleaseEvent(self, e):
+        if self.rage:
+            return
         if e.button() == Qt.LeftButton:
+            if self.count_click():
+                self.drag_offset = None
+                self.start_rage()
+                return
+            if self.mode == "free":
+                return
             was_drag = self.moved
             self.drag_offset = None
             self.moved = False
@@ -398,9 +642,17 @@ class Pet(QLabel):
             else:
                 self.force_sleep = False
                 self.set_state("happy", 1.0, self.side)
-                self.hop = 18
+                if not self.grumpy():
+                    self.hop = 18
 
     def mouseDoubleClickEvent(self, e):
+        if self.rage:
+            return
+        if e.button() == Qt.LeftButton:
+            self.press_time = e.timestamp()
+            self.press_pos = cursor_px()
+        if self.grumpy():
+            return
         if self.mode == "taskbar" and e.button() == Qt.LeftButton:
             self.follow_until = self.tick_count + 200  # 10秒
 
@@ -496,6 +748,8 @@ class Pet(QLabel):
     def set_mode(self, mode):
         if mode == self.mode or (mode == "free" and self.paw is None):
             return
+        if self.rage:
+            self.end_rage()
         mid = self.window_rect().center()  # 実画素
         self.mode = mode
         self.force_sleep = False
@@ -585,6 +839,9 @@ class Pet(QLabel):
 
     def watch_click(self):
         down = left_button_down()
+        if self.rage or self.grumpy():  # 不機嫌の間は、呼んでも行かない
+            self.button_was_down = down
+            return
         if (down and not self.button_was_down and not self.menu_open
                 and QApplication.activePopupWidget() is None and not self.on_cat(cursor_px())):
             self.target = QPointF(cursor_px())
@@ -599,7 +856,16 @@ class Pet(QLabel):
     def tick_free(self):
         if self.menu_open:
             return
+        if self.grumpy():
+            self.target = None
+            if self.state != "grumpy":
+                self.set_state("topidle", 0)
         self.set_passthrough(self.target is not None)
+        if self.state == "grumpy":
+            if self.grumpy():
+                return
+            self.look_at = self.tick_count + random.randint(80, 200)
+            self.set_state("topidle", 0)
         if self.state == "toppunch":
             self.punch_tick += 1
             frame = 0 if self.punch_tick < 3 else 1 if self.punch_tick < 8 else 2
@@ -652,6 +918,8 @@ class Pet(QLabel):
             self.play_act("topact")
 
     def toggle_sleep(self):
+        if self.rage:
+            return
         self.force_sleep = self.state != "sleep"
         if self.force_sleep:
             self.set_state("sleep", 5, self.side)

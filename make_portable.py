@@ -32,7 +32,8 @@ for rel in ("*.py", "support", "QtCore.pyd", "QtGui.pyd", "QtWidgets.pyd", "pysi
             "plugins/platforms/qwindows.dll", "plugins/styles/*.dll"):
     copy("PySide6/" + rel)
 
-shutil.copytree(os.path.join(HERE, "sprites"), os.path.join(OUT, "sprites"))
+for name in ("sprites", "sounds"):
+    shutil.copytree(os.path.join(HERE, name), os.path.join(OUT, name))
 for name in ("pet.py", "README.md", "SPRITES.md"):
     shutil.copy2(os.path.join(HERE, name), OUT)
 os.makedirs(os.path.join(OUT, "licenses"))

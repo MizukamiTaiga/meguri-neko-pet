@@ -5,7 +5,7 @@
 
 ## 形式
 
-- 透過 PNG。横幅はすべて 640px（高さは普通 480、`drag` は 600、`fall` と真上の絵は 640）
+- 透過 PNG。横幅は 640px（`angryjump_` と `angrymark_` だけ別。高さは普通 480、`drag` は 600、`fall` と真上の絵は 640）
 - **歩きは右向き**で描く（左向きは `〜L_` の絵）。ほかの状態は**正面**で描く（反転しない）
 - 歩いている時につまむ・なでる等をした時の横向きは、`idleside_` `sleepside_` `happyside_` `dragside_`（右向き）
 - 自由探索モードは真上の絵 `topidle_` `topwalk_` `toppunch_`（振りかぶり・当たり・戻り）
@@ -28,6 +28,10 @@
 | drag | drag_0.png | つままれた姿（脚がぶら下がる） |
 | fall | fall_0.png … | 落下（お尻が上、前足が下） |
 | land | land_0.png … | 着地 |
+| angry | angry_0.png | 怒りの溜め（身を低くしてにらむ） |
+| angrymark | angrymark_0.png | 頭の上に出す怒りマーク（仮の絵。正方形、余白なし） |
+| angryjump | angryjump_0.png | 手前へ飛びかかる姿。大きく映すので 1280×960（4:3 なら大きさは自由）。1枚目だけを使う |
+| grumpy | grumpy_0.png … | 不機嫌（目を細めた立ち姿） |
 
 ## 歩きの絵を替える時
 
