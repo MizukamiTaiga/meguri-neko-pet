@@ -9,7 +9,7 @@
   左クリック      : なでる（喜ぶ＋小ジャンプ）
   ドラッグ        : つかんで移動、離すと落ちる
   ダブルクリック  : 10秒間カーソルを追いかける
-  連打            : 怒って画面の手前へ大ジャンプし、しばらく不機嫌になる
+  連打            : 怒って裏へ隠れ、画面の奥から飛び出してくる。しばらく不機嫌になる
   右クリック      : メニュー（モード、寝る/起きる、大きさ、終了）
 
 モード（右クリックメニューか、通知領域の猫アイコンで切り替え）:
@@ -37,13 +37,16 @@ SOUNDS = os.path.join(BASE, "sounds")
 RAGE_CLICKS = 5       # 何回続けてクリックしたら怒るか
 RAGE_GAP = 0.25       # 連打とみなすクリックの間隔（秒）。これより空いたら数え直す
 RAGE_MARK = 0.3       # 怒りマークを出す「溜め」（秒）
-RAGE_JUMP = 0.4       # 手前へ飛んでくる時間（秒）
-RAGE_EASE = 3         # 飛び方。大きいほど、最初ゆっくり→最後に一気に
-RAGE_SCALE = 4.5      # いちばん大きい時の倍率
-RAGE_HEIGHT = 0.6     # いちばん大きい時の猫の高さの上限（画面の高さに対する割合）
-RAGE_SHAKE = 6        # 着地の揺れ幅（px）
-RAGE_SHAKE_TIME = 0.16  # 揺れる時間（秒）
-RAGE_BACK = 0.18      # 元の大きさに戻る時間（秒）
+RAGE_HIDE = 0.15      # 裏へ隠れる時間（秒）
+RAGE_WAIT = 0.25      # 隠れたまま、何も出ない間（秒）
+RAGE_JUMP = 0.35      # 画面の奥から手前へ飛び出してくる時間（秒）
+RAGE_EASE = 2.0       # 飛び出し方。大きいほど、最初ゆっくり→最後に一気に
+RAGE_FAR = 4          # どれだけ奥から来るか（いちばん遠い絵より、さらに何段ぶん小さく始めるか）
+RAGE_STEP = 1.28      # 飛びかかりの絵（angryjump_）が、1枚ごとに何倍に近づくか。絵に合わせる
+RAGE_SHAKE = 10       # ぶつかった時の揺れ幅（px）
+RAGE_SHAKE_TIME = 0.3  # 揺れて、鼻が画面いっぱいのままの時間（秒）
+RAGE_BACK = 0.18      # 奥へ引っ込んで消える時間（秒）
+RAGE_RISE = 0.25      # 元の場所に、裏からぬっと出てくる時間（秒）
 GRUMPY_TIME = 10.0    # 不機嫌の長さ（秒）。この間は怒らない
 
 STATE_FPS = {"idle": 3, "walk": 20, "sit": 2, "sleep": 1, "happy": 6, "drag": 1,
@@ -146,46 +149,51 @@ def visible_box(path):
 
 
 class RageOverlay(QWidget):
-    """怒りマークと、拡大した猫を描く窓。最初から最大の大きさで置き、動かさない（着地の揺れだけ動かす）"""
+    """怒りの演出を描く、画面ひとつ分の透明な窓。窓は動かさず、中の絵だけを動かす"""
     def __init__(self):
         super().__init__(None, Qt.FramelessWindowHint | Qt.WindowStaysOnTopHint | Qt.Tool | Qt.WindowDoesNotAcceptFocus)
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.area = QRect()
-        self.pm = None
-        self.rect_px = QRectF()
+        self.items = []
 
     def place(self, area, screen):
         """area（実画素）に置く"""
         self.area = area
-        self.pm = None
+        self.items = []
         self.winId()
         self.windowHandle().setScreen(screen)
         d = screen.devicePixelRatio() if sys.platform == "win32" else 1
         self.resize(math.ceil(area.width() / d), math.ceil(area.height() / d))
-        self.shift(0, 0, True)
+        self.fit()
         self.show()
-        self.shift(0, 0, True)  # 拡大率の違う画面へ移ると、大きさが変わることがある
+        self.fit()  # 拡大率の違う画面へ移ると、大きさが変わることがある
 
-    def shift(self, dx, dy, size=False):
+    def fit(self):
+        a = self.area
         if sys.platform != "win32":
-            self.move(self.area.x() + dx, self.area.y() + dy)
+            self.move(a.topLeft())
             return
         import ctypes
-        ctypes.windll.user32.SetWindowPos(int(self.winId()), 0, self.area.x() + dx, self.area.y() + dy,
-                                          self.area.width(), self.area.height(), 0x0010 if size else 0x0015)
+        ctypes.windll.user32.SetWindowPos(int(self.winId()), 0, a.x(), a.y(), a.width(), a.height(), 0x0010)
 
-    def draw(self, pm, rect):
-        self.pm, self.rect_px = pm, rect
+    def draw(self, *items):
+        """items = (絵, 置く場所, はみ出しを切る範囲 か None)。場所は実画素"""
+        self.items = items
         self.repaint()
 
     def paintEvent(self, e):
         painter = QPainter(self)
-        if self.pm is not None:
-            painter.setRenderHint(QPainter.SmoothPixmapTransform)
-            k = 1 / self.devicePixelRatioF() if sys.platform == "win32" else 1
-            painter.scale(k, k)
-            painter.drawPixmap(self.rect_px.translated(-self.area.x(), -self.area.y()), self.pm, QRectF(self.pm.rect()))
+        k = 1 / self.devicePixelRatioF() if sys.platform == "win32" else 1
+        painter.scale(k, k)
+        painter.translate(-self.area.topLeft())
+        for pm, rect, clip in self.items:
+            painter.setClipping(clip is not None)
+            if clip is not None:
+                painter.setClipRect(clip)
+            # 画面いっぱいの絵は、なめらかに伸ばすと遅い。小さい間だけなめらかにする
+            painter.setRenderHint(QPainter.SmoothPixmapTransform, rect.width() < 1.02 * pm.width())
+            painter.drawPixmap(rect, pm, QRectF(pm.rect()))
         painter.end()
 
 
@@ -515,75 +523,105 @@ class Pet(QLabel):
         if not free:
             self.move_px(r.x(), self.ground_px())
             r = self.window_rect()
-        jump = self.frames.get("angryjump") or self.frames[self.state]
-        pm, path = jump[0], list.__getitem__(jump, 0)
         full, work = monitor_px(r)
-        # 絵の枠: 今の大きさ → いちばん大きい時。足元（自由探索では中心）をそろえ、猫が画面から出ないように寄せる
-        w, ratio, box = r.width(), pm.height() / pm.width(), visible_box(path)
-        h = w * ratio
-        small = QRectF(r.x(), r.y() + (r.height() - h) / (2 if free else 1), w, h)
-        k = max(1.0, min(RAGE_SCALE, RAGE_HEIGHT * full.height() / max(1, box.height() * w)))
-        foot = 0 if free else w * 52 / 640
-        cy = small.center().y() if free else small.bottom() - foot - (h / 2 - foot) * k
-        big = QRectF(small.center().x() - w * k / 2, cy - h * k / 2, w * k, h * k)
-        x0, x1 = big.x() + box.left() * w * k, big.x() + box.right() * w * k
-        y0, y1 = big.y() + box.top() * w * k, big.y() + box.bottom() * w * k
-        big.translate(max(0, work.left() - x0) or min(0, work.right() + 1 - x1),
-                      max(0, work.top() - y0) or min(0, work.bottom() + 1 - y1))
+        now = self.frames[self.state]
+        pm = now[0]
+        h = r.width() * pm.height() / pm.width()
+        cat = QRectF(r.x(), r.y() + (r.height() - h) / (2 if free else 1), r.width(), h)
         # 怒りマーク: 頭の上
-        head = visible_box(list.__getitem__(self.frames[self.state], 0))
-        m = w * 0.26
-        mark = QRectF(small.center().x() - m / 2 + w * 0.1, small.y() + head.top() * w - m * 0.85, m, m)
-        mark.moveTop(max(mark.y(), full.top()))
-        area = small.united(big).united(mark).adjusted(-8, -8 - big.height() * 0.1, 8, 8).toAlignedRect()
-        self.rage = {"t0": None, "phase": "mark", "pm": pm, "small": small, "big": big,
-                     "top": box.top(), "limit": full.top()}
-        self.overlay.place(area, self.screen())
-        marks = self.frames.get("angrymark")
-        self.overlay.draw(marks[0] if marks else None, mark)
+        m = cat.width() * 0.26
+        top = cat.y() + visible_box(list.__getitem__(now, 0)).top() * cat.width()
+        mark = QRectF(cat.center().x() - m / 2 + cat.width() * 0.1, max(top - m * 0.85, full.top()), m, m)
+        self.rage = {"t0": None, "phase": "mark", "free": free, "full": full, "work": work, "cat": cat, "pm": pm,
+                     "jump": list(list.__iter__(self.frames.get("angryjump") or now)), "loaded": []}
+        self.overlay.place(full, self.screen())
+        if self.frames.get("angrymark"):
+            self.overlay.draw((self.frames["angrymark"][0], mark, None))
         self.rage["t0"] = time.perf_counter()
-        self.rage_timer.start(10)
+        self.rage_timer.start(8)
+
+    def rage_enter(self, phase):
+        if self.rage["phase"] == phase:
+            return False
+        self.rage["phase"] = phase
+        return True
 
     def rage_step(self):
-        """溜め → 飛んでくる → 着地で揺れる → 元の大きさ、の順。時刻で決めるので、処理が遅れても長さは変わらない"""
+        """溜め → 裏へ隠れる → 奥から飛び出す → 鼻が画面いっぱい → 奥へ引っ込む → 裏から出てくる、の順。
+        時刻で決めるので、処理が遅れても長さは変わらない"""
         g = self.rage
-        t = time.perf_counter() - g["t0"] - RAGE_MARK
-        if t < 0:
-            return
-        if g["phase"] == "mark":
-            g["phase"] = "jump"
-            g["t0"] = time.perf_counter() - RAGE_MARK
+        if len(g["loaded"]) < len(g["jump"]):  # 溜めと、隠れている間に、大きな絵を1枚ずつ読む（怒り終わったら捨てる）
+            g["loaded"].append(QPixmap(g["jump"][len(g["loaded"])]))
+        t = time.perf_counter() - g["t0"]
+        if g["phase"] in ("mark", "hide", "wait"):
+            t -= RAGE_MARK
+            if t < 0:
+                return
+            if t < RAGE_HIDE:
+                self.rage_enter("hide")
+                self.draw_hidden(g["pm"], (t / RAGE_HIDE) ** 2)
+                self.setWindowOpacity(0)  # 元の猫は隠す（窓の位置は動かさない）
+                return
+            self.setWindowOpacity(0)
+            if self.rage_enter("wait"):
+                self.overlay.draw()
+            if t < RAGE_HIDE + RAGE_WAIT or len(g["loaded"]) < len(g["jump"]):
+                return
+            self.rage_enter("jump")
+            g["t0"] = time.perf_counter()  # ここからは、飛び出した時刻から数える
             t = 0.0
-            self.overlay.draw(g["pm"], g["small"])
-            self.setWindowOpacity(0)  # 元の猫は隠す（窓の位置は動かさない）
             play_sound("angryjump")
-        small, big = g["small"], g["big"]
-        lift = 0.0
+        n = len(g["loaded"])
+        last = n - 1 if n > 1 else 8  # 絵が1枚だけの時は、それを引き伸ばす
         if t < RAGE_JUMP:
-            f = t / RAGE_JUMP
-            lift = math.sin(math.pi * f) * big.height() * 0.1
-            f = f ** RAGE_EASE
-        elif t < RAGE_JUMP + RAGE_SHAKE_TIME:
-            f = 1.0
-            if g["phase"] == "jump":
-                g["phase"] = "shake"
-                play_sound("angryland")
-            u = (t - RAGE_JUMP) / RAGE_SHAKE_TIME
-            a = RAGE_SHAKE * self.devicePixelRatioF() * (1 - u)
-            self.overlay.shift(round(a * math.sin(u * 6 * math.pi)), round(a * math.cos(u * 6 * math.pi)))
-        elif t < RAGE_JUMP + RAGE_SHAKE_TIME + RAGE_BACK:
-            if g["phase"] != "back":
-                g["phase"] = "back"
-                self.overlay.shift(0, 0)
-            f = (1 - (t - RAGE_JUMP - RAGE_SHAKE_TIME) / RAGE_BACK) ** 2
-        else:
-            self.end_rage()
+            self.draw_flying(-RAGE_FAR + (last + RAGE_FAR) * (t / RAGE_JUMP) ** RAGE_EASE)
             return
-        mix = lambda a, b: a + (b - a) * f
-        # 上へ跳ねる分は、頭が画面の上に切れない所まで
-        lift = min(lift, max(0.0, mix(small.y(), big.y()) + g["top"] * mix(small.width(), big.width()) - g["limit"]))
-        self.overlay.draw(g["pm"], QRectF(mix(small.x(), big.x()), mix(small.y(), big.y()) - lift,
-                                          mix(small.width(), big.width()), mix(small.height(), big.height())))
+        t -= RAGE_JUMP
+        if t < RAGE_SHAKE_TIME:
+            if self.rage_enter("shake"):
+                play_sound("angryland")
+            u = t / RAGE_SHAKE_TIME
+            a = RAGE_SHAKE * self.overlay.devicePixelRatioF() * (1 - u) ** 2
+            self.draw_flying(last, a * math.sin(u * 10 * math.pi), a * math.cos(u * 10 * math.pi))
+            return
+        t -= RAGE_SHAKE_TIME
+        if t < RAGE_BACK:
+            self.rage_enter("back")
+            self.draw_flying(last - (last + 14) * t / RAGE_BACK)  # 見えなくなる小ささまで
+            return
+        t -= RAGE_BACK
+        if t < RAGE_RISE:
+            self.rage_enter("rise")
+            face = self.frames.get("grumpy") or self.frames["idle"]
+            self.draw_hidden(face[0], (1 - t / RAGE_RISE) ** 2)
+            return
+        self.end_rage()
+
+    def draw_hidden(self, pm, k):
+        """k=0 いつもの場所、1 隠れきった所。タスクバーの裏へ沈む。自由探索では、奥へ小さくなって消える"""
+        g = self.rage
+        cat = QRectF(g["cat"])
+        if g["free"]:
+            c = cat.center()
+            cat.setSize(cat.size() * (1 - k))
+            cat.moveCenter(c)
+            self.overlay.draw((pm, cat, None))
+        else:
+            cat.translate(0, cat.height() * k)
+            self.overlay.draw((pm, cat, QRectF(g["full"].x(), g["full"].y(), g["full"].width(),
+                                               g["work"].bottom() + 1 - g["full"].y())))
+
+    def draw_flying(self, z, dx=0.0, dy=0.0):
+        """z 枚目の近さの猫を、画面の真ん中に描く。間の近さは、1つ手前の絵を伸ばす"""
+        g = self.rage
+        full = g["full"]
+        i = max(0, min(len(g["loaded"]) - 1, int(z)))
+        pm = g["loaded"][i]
+        # 揺れた時に端がのぞかないよう、画面より少し大きく描く
+        k = max((full.width() + 4 * RAGE_SHAKE) / pm.width(), (full.height() + 4 * RAGE_SHAKE) / pm.height()) * RAGE_STEP ** (z - i)
+        w, h = pm.width() * k, pm.height() * k
+        c = QRectF(full).center()
+        self.overlay.draw((pm, QRectF(c.x() - w / 2 + dx, c.y() - h / 2 + dy, w, h), None))
 
     def end_rage(self):
         """不機嫌になって、元の猫に戻る"""
