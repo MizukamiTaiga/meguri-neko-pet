@@ -30,7 +30,7 @@
 | land | land_0.png … | 着地 |
 | angry | angry_0.png | 怒りの溜め（身を低くしてにらむ） |
 | angrymark | angrymark_0.png | 頭の上に出す怒りマーク（仮の絵。正方形、余白なし） |
-| angryjump | angryjump_0.png 〜 angryjump_16.png | 画面の奥から飛び出してくる姿。1920×1200 で、鼻が絵の真ん中。1枚ごとに 1.28 倍ずつ近づき（`pet.py` の `RAGE_STEP`）、最後は鼻が画面いっぱい。枚数は変えてよい |
+| angryjump | angryjump_0.png 〜 angryjump_38.png | 画面の奥から飛び出してくる姿。溝を跳びこえる動きを正面から見た39枚で、番号順に `pet.py` の `RAGE_JUMP` 秒で流す。1920×1200（最後の1枚だけは、2秒止めて見せるので 3840×2400）。最後は鼻のドアップ。枚数は変えてよい |
 | grumpy | grumpy_0.png … | 不機嫌（目を細めた立ち姿） |
 
 ## 歩きの絵を替える時
