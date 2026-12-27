@@ -23,9 +23,10 @@ import os
 import random
 import sys
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 from PySide6.QtCore import Qt, QTimer, QPoint, QPointF, QRect, QRectF
-from PySide6.QtGui import QPixmap, QCursor, QAction, QActionGroup, QBitmap, QIcon, QPainter, QRegion
+from PySide6.QtGui import QImage, QPixmap, QCursor, QAction, QActionGroup, QBitmap, QIcon, QPainter, QRegion
 from PySide6.QtWidgets import (QApplication, QHBoxLayout, QLabel, QMenu, QSlider, QSystemTrayIcon,
                                QWidget, QWidgetAction)
 
@@ -40,7 +41,7 @@ RAGE_MARK = 0.3       # 怒りマークを出す「溜め」（秒）
 RAGE_HIDE = 0.15      # 裏へ隠れる時間（秒）
 RAGE_WAIT = 0.25      # 隠れたまま、何も出ない間（秒）
 RAGE_JUMP = 0.35      # 画面の奥から手前へ飛び出してくる時間（秒）。飛びかかりの絵を、この時間で順に出す
-RAGE_FADE = 3         # 飛び出しの最初の何枚で、薄い所からはっきりさせるか（奥へ戻る時は逆に消える）
+RAGE_FADE = 6         # 飛び出しの最初の何枚で、薄い所からはっきりさせるか（奥へ戻る時は逆に消える）
 RAGE_SHAKE = 18       # ぶつかった時の揺れ幅（px）
 RAGE_SHAKE_TIME = 0.2  # 揺れている時間（秒）
 RAGE_HOLD = 2.0       # 揺れがおさまったあと、鼻のドアップのまま止まっている時間（秒）
@@ -54,7 +55,7 @@ GRUMPY_TIME = 10.0    # 不機嫌の長さ（秒）。この間は怒らない
 STATE_FPS = {"idle": 3, "walk": 20, "sit": 2, "sleep": 1, "happy": 6, "drag": 1,
              "topidle": 3, "topwalk": 12, "toppunch": 1,
              "fall": 6, "land": 15,
-             "angry": 1, "grumpy": 2}
+             "angry": 60, "grumpy": 20}
 FALL_MIN = 30  # これより低い所からは、落下と着地の姿勢にしない（px）
 GRAVITY = 2600  # 落下の加速度（px/秒²）。大きくすると速く落ちる
 # 歩きの絵の1周で、地面に着いた足が後ろへ動く速さから出した進む距離（絵の幅に対する割合）。
@@ -157,6 +158,7 @@ class RageOverlay(QWidget):
         self.setAttribute(Qt.WA_TranslucentBackground)
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.area = QRect()
+        self.bounds = QRectF()
         self.items = []
         self.opacity = 1.0
 
@@ -164,6 +166,7 @@ class RageOverlay(QWidget):
         """area（実画素）に置く"""
         self.area = area
         self.items = []
+        self.bounds = QRectF(area)
         self.winId()
         self.windowHandle().setScreen(screen)
         d = screen.devicePixelRatio() if sys.platform == "win32" else 1
@@ -182,9 +185,17 @@ class RageOverlay(QWidget):
 
     def draw(self, *items, opacity=1.0):
         """items = (絵, 置く場所, はみ出しを切る範囲 か None)。場所は実画素"""
+        old = self.bounds
+        self.bounds = QRectF()
+        for _, rect, _ in items:
+            self.bounds = self.bounds.united(rect)
         self.opacity = opacity
         self.items = items
-        self.repaint()
+        # 絵のある所だけを書きかえる（4Kの画面では、全体を書きかえると遅い）
+        d = self.devicePixelRatioF() if sys.platform == "win32" else 1
+        dirty = old.united(self.bounds).translated(-self.area.x(), -self.area.y())
+        dirty = QRectF(dirty.x() / d, dirty.y() / d, dirty.width() / d, dirty.height() / d)
+        self.repaint(dirty.toAlignedRect().adjusted(-2, -2, 2, 2) & self.rect())
 
     def paintEvent(self, e):
         painter = QPainter(self)
@@ -198,7 +209,7 @@ class RageOverlay(QWidget):
                 painter.setClipRect(clip)
             # 画面いっぱいの絵は、なめらかに伸ばすと遅い。小さい間だけなめらかにする
             painter.setRenderHint(QPainter.SmoothPixmapTransform, rect.width() < 1.02 * pm.width())
-            painter.drawPixmap(rect, pm, QRectF(pm.rect()))
+            (painter.drawImage if isinstance(pm, QImage) else painter.drawPixmap)(rect, pm, QRectF(pm.rect()))
         painter.end()
 
 
@@ -249,6 +260,7 @@ class Pet(QLabel):
         self.ground_to(self.ground_y())
         self.move(200, self.ground_y())
 
+        self.loader = ThreadPoolExecutor(3)  # 怒った時の大きな絵を読む係
         self.anim_timer = QTimer(self)
         self.anim_timer.setTimerType(Qt.PreciseTimer)  # しぐさが滑らかに見えるように
         self.anim_timer.timeout.connect(self.next_frame)
@@ -304,7 +316,7 @@ class Pet(QLabel):
         self.frame_idx = 0
         self.state_until = self.tick_count + int(seconds * 20)
         fps = ACT_FPS if self.is_act() else STATE_FPS.get(state, 4)
-        self.anim_timer.setInterval(max(30, int(1000 / fps)))
+        self.anim_timer.setInterval(max(16, int(1000 / fps)))
         self.apply_frame()
 
     def is_act(self):
@@ -364,6 +376,8 @@ class Pet(QLabel):
         if self.is_act() and self.frame_idx >= len(self.frames[self.state]):
             self.end_act()
             return
+        if self.state == "angry":  # 身を低くしたら、そのまま止まる
+            self.frame_idx = min(self.frame_idx, len(self.frames["angry"]) - 1)
         if self.state == "land" and self.frame_idx >= len(self.frames["land"]):
             self.set_state("idle", random.uniform(1.5, 3))  # 着地し終わったら正面に戻る
             return
@@ -530,7 +544,7 @@ class Pet(QLabel):
             r = self.window_rect()
         full, work = monitor_px(r)
         now = self.frames[self.state]
-        pm = now[0]
+        pm = now[len(now) - 1]  # 溜めきった姿
         h = r.width() * pm.height() / pm.width()
         cat = QRectF(r.x(), r.y() + (r.height() - h) / (2 if free else 1), r.width(), h)
         # 怒りマーク: 頭の上
@@ -541,13 +555,14 @@ class Pet(QLabel):
         press = list(list.__iter__(self.frames.get("angrynose") or []))  # ぶつかって鼻がつぶれる絵。無ければ、つぶれずに止まる
         leave = [list(list.__iter__(self.frames.get(k) or [])) for k in ("angryeye", "angryout")]
         self.rage = {"t0": None, "phase": "mark", "free": free, "full": full, "work": work, "cat": cat, "pm": pm,
-                     "jump": jump, "press": press, "loaded": [],
+                     "jump": jump, "press": press, "ready": {},
+                     # 溜めと、隠れている間に、大きな絵を並行して読む（怒り終わったら捨てる）
+                     "loaded": [self.loader.submit(self.load_flying, f) for f in jump + press],
                      "leave": leave if all(leave) else [], "shots": []}
         self.overlay.place(full, self.screen())
-        if self.frames.get("angrymark"):
-            self.overlay.draw((self.frames["angrymark"][0], mark, None))
+        self.rage["mark"] = (self.frames["angrymark"][0], mark) if self.frames.get("angrymark") else None
         self.rage["t0"] = time.perf_counter()
-        self.rage_timer.start(8)
+        self.rage_timer.start(6)
 
     def rage_enter(self, phase):
         if self.rage["phase"] == phase:
@@ -559,13 +574,11 @@ class Pet(QLabel):
         """溜め → 裏へ隠れる → 奥から飛び出す → 鼻のドアップで止まる → 右目を映す → 下へ消える → 裏から出てくる、の順。
         時刻で決めるので、処理が遅れても長さは変わらない"""
         g = self.rage
-        files = g["jump"] + g["press"]
-        if len(g["loaded"]) < len(files):  # 溜めと、隠れている間に、大きな絵を1枚ずつ読む（怒り終わったら捨てる）
-            g["loaded"].append(self.load_flying(files[len(g["loaded"])]))
         t = time.perf_counter() - g["t0"]
         if g["phase"] in ("mark", "hide", "wait"):
             t -= RAGE_MARK
             if t < 0:
+                self.draw_mark(t + RAGE_MARK)
                 return
             if t < RAGE_HIDE:
                 self.rage_enter("hide")
@@ -575,7 +588,10 @@ class Pet(QLabel):
             self.setWindowOpacity(0)
             if self.rage_enter("wait"):
                 self.overlay.draw()
-            if t < RAGE_HIDE + RAGE_WAIT or len(g["loaded"]) < len(files):
+            for f in g["loaded"][:8]:
+                if f not in g["ready"] and f.done():
+                    g["ready"][f] = self.loader.submit(self.widen, f)
+            if t < RAGE_HIDE + RAGE_WAIT or not all(f.done() for f in g["loaded"]):
                 return
             self.rage_enter("jump")
             g["t0"] = time.perf_counter()  # ここからは、飛び出した時刻から数える
@@ -593,23 +609,25 @@ class Pet(QLabel):
             self.draw_flying(1, a * math.sin(u * 6 * math.pi), a * math.cos(u * 6 * math.pi), press=u)
             return
         t -= RAGE_SHAKE_TIME
+        if g["leave"] and not g["shots"]:  # 鼻で止まっている間に、右目へ移る絵と、下へ消える絵を読む
+            g["shots"] = [self.loader.submit(self.load_flying, f) for part in g["leave"] for f in part]
         if t < RAGE_HOLD:
             if self.rage_enter("hold"):
                 self.draw_flying(1, press=1)  # 1回だけ描いて、完全に止める
                 if g["leave"]:
                     g["loaded"] = []  # 飛び出しの絵はもう使わない。メモリを空ける
-            self.load_leave()
+            for f in g["shots"][:8]:  # 動きだす時に待たないよう、最初の数枚を広げておく
+                if f not in g["ready"] and f.done():
+                    g["ready"][f] = self.loader.submit(self.widen, f)
             return
         t -= RAGE_HOLD
         if g["leave"]:
-            while self.load_leave():
-                pass
             eye = len(g["leave"][0])
             for phase, sec, first, count in (("toeye", RAGE_TO_EYE, 0, eye), ("eye", RAGE_EYE, eye - 1, 1),
                                              ("out", RAGE_OUT, eye, len(g["leave"][1]))):
                 if t < sec:
                     if self.rage_enter(phase) or count > 1:  # 目で止まる間は、1回だけ描く
-                        self.draw_shot(g["shots"][first + min(count - 1, int(t / sec * count))])
+                        self.draw_shot(g["shots"], first + min(count - 1, int(t / sec * count)))
                     return
                 t -= sec
             t += RAGE_BACK  # 下の「奥へ引っ込む」は飛ばす
@@ -624,6 +642,16 @@ class Pet(QLabel):
             self.draw_hidden(face[0], (1 - t / RAGE_RISE) ** 2)
             return
         self.end_rage()
+
+    def draw_mark(self, t):
+        """怒りマークを、ぽんと大きくしてから、いつもの大きさに落ち着かせる"""
+        if self.rage["mark"]:
+            pm, box = self.rage["mark"]
+            u = min(1.0, t / 0.2)
+            k = 1 - (1 - u) ** 2 * math.cos(u * 1.6 * math.pi)
+            r = QRectF(0, 0, box.width() * k, box.height() * k)
+            r.moveCenter(box.center())
+            self.overlay.draw((pm, r, None))
 
     def draw_hidden(self, pm, k):
         """k=0 いつもの場所、1 隠れきった所。タスクバーの裏へ沈む。自由探索では、奥へ小さくなって消える"""
@@ -641,11 +669,26 @@ class Pet(QLabel):
 
     @staticmethod
     def load_flying(path):
-        """飛びかかりの絵を読んで、(絵, 元の絵の中での場所, 元の大きさ) にする。透明な所は捨てて軽くする"""
-        img = QPixmap(path).toImage()
-        size = img.size()
-        box = QRegion(QBitmap.fromImage(img.createAlphaMask())).boundingRect() if img.hasAlphaChannel() else img.rect()
-        return QPixmap.fromImage(img.copy(box)), box, size
+        """画面いっぱいに映す絵を1枚読んで、(絵, 元の絵の中での場所, 元の大きさ) にする。透明な所は捨てて軽くする。
+        別スレッドで動くので、ここでは QPixmap を使わない"""
+        img = QImage(path)
+        w, h, box = img.width(), img.height(), img.rect()
+        clear = [i for i, c in enumerate(img.colorTable()) if c >> 24 == 0]
+        if clear and img.format() == QImage.Format_Indexed8:
+            data, line, blank = bytes(img.constBits()), img.bytesPerLine(), bytes([clear[0]])
+            rows = [(y, data[y * line:y * line + w]) for y in range(h)]
+            rows = [(y, d) for y, d in rows if d.count(blank) < w]
+            if rows:
+                left = min(w - len(d.lstrip(blank)) for _, d in rows)
+                right = max(len(d.rstrip(blank)) for _, d in rows)
+                box = QRect(left, rows[0][0], right - left, rows[-1][0] + 1 - rows[0][0])
+        return img.copy(box), box, img.size()
+
+    @staticmethod
+    def widen(shot):
+        """色番号の絵を、すぐ描ける形に広げる（これも別スレッド）"""
+        img = shot.result()[0]
+        return img.convertToFormat(QImage.Format_ARGB32_Premultiplied if img.hasAlphaChannel() else QImage.Format_RGB32)
 
     def draw_flying(self, u, dx=0.0, dy=0.0, press=None):
         """u=0 いちばん奥、1 いちばん手前（鼻のドアップ）の猫を、画面の真ん中に描く。
@@ -655,21 +698,20 @@ class Pet(QLabel):
         i = max(0, min(n - 1, int(u * n)))
         if press is not None and m:
             i = n + min(m - 1, int(press * m))
-        self.draw_shot(g["loaded"][i], dx, dy, u if n == 1 and i == 0 else None,
+        self.draw_shot(g["loaded"], i, dx, dy, u if n == 1 and i == 0 else None,
                        min(1.0, (u * n + 1) / (RAGE_FADE + 1)) if n > 1 else 1.0)
 
-    def load_leave(self):
-        """右目へ移る絵と、下へ消える絵を、1枚読む。鼻で止まっている間に少しずつ読む。もう無ければ False"""
-        g = self.rage
-        files = [f for part in g["leave"] for f in part]
-        if len(g["shots"]) >= len(files):
-            return False
-        g["shots"].append(self.load_flying(files[len(g["shots"])]))
-        return True
-
-    def draw_shot(self, shot, dx=0.0, dy=0.0, stretch=None, opacity=1.0):
-        """画面いっぱいの絵を1枚描く。shot = load_flying の返り値"""
-        pm, box, size = shot
+    def draw_shot(self, shots, i, dx=0.0, dy=0.0, stretch=None, opacity=1.0):
+        """画面いっぱいの絵を1枚描く。shots = 読み込みの予約のならび。
+        広げた絵は1枚9MBあるので、色番号のまま持っておき、これから使う数枚だけを先に広げる"""
+        ready = self.rage["ready"]
+        for old in [f for f in ready if f not in shots[i:i + 8]]:
+            del ready[old]
+        for f in shots[i:i + 8]:
+            if f not in ready and (f.done() or f is shots[i]):
+                ready[f] = self.loader.submit(self.widen, f)
+        pm = ready[shots[i]].result()
+        _, box, size = shots[i].result()
         full = self.rage["full"]
         # 揺れた時に端がのぞかないよう、画面より少し大きく描く
         edge = 4 * RAGE_SHAKE * self.overlay.devicePixelRatioF()

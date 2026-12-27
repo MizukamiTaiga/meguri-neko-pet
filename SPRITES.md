@@ -28,13 +28,13 @@
 | drag | drag_0.png | つままれた姿（脚がぶら下がる） |
 | fall | fall_0.png … | 落下（お尻が上、前足が下） |
 | land | land_0.png … | 着地 |
-| angry | angry_0.png | 怒りの溜め（身を低くしてにらむ） |
+| angry | angry_0.png 〜 angry_17.png | 怒りの溜め。立ち姿から身を低くしてにらむまでを1秒60枚で1回流し、最後の1枚で止まる |
 | angrymark | angrymark_0.png | 頭の上に出す怒りマーク（仮の絵。正方形、余白なし） |
-| angryjump | angryjump_0.png 〜 angryjump_20.png | 画面の奥から飛び出してくる姿。溝を跳びこえる動きを正面から見た21枚（最初の9枚は地面を蹴る所で、大きさは変わらない。足が離れてから近づく）で、番号順に `pet.py` の `RAGE_JUMP` 秒で流す。1920×1200。最後は鼻のドアップ。枚数は変えてよい |
-| angrynose | angrynose_0.png 〜 angrynose_7.png | `angryjump_` の続き。ぶつかって鼻がつぶれ、当たった所の色が濃くなる姿。`RAGE_SHAKE_TIME` 秒で流し、最後の1枚（2秒止めて見せるので 3840×2400）で止まる。無くても動く |
-| angryeye | angryeye_0.png 〜 angryeye_13.png | 鼻から、猫の右目へ移る姿。`RAGE_TO_EYE` 秒で流し、最後の1枚（3840×2400）で `RAGE_EYE` 秒止まる |
-| angryout | angryout_0.png 〜 angryout_17.png | 右目から、下へすべって画面の外へ出る姿。`RAGE_OUT` 秒で流す。`angryeye_` とそろっていない時は、使わずに、飛び出しを逆に流して消える |
-| grumpy | grumpy_0.png … | 不機嫌（目を細めた立ち姿） |
+| angryjump | angryjump_0.png 〜 angryjump_40.png | 画面の奥から飛び出してくる姿。溝を跳びこえる動きを正面から見た41枚（最初の17枚は地面を蹴る所で、大きさは変わらない。足が離れてから近づく）で、番号順に `pet.py` の `RAGE_JUMP` 秒で流す。1920×1200。最後は鼻のドアップ。枚数は変えてよい |
+| angrynose | angrynose_0.png 〜 angrynose_23.png | `angryjump_` の続き。ぶつかって鼻がつぶれ、当たった所の色が濃くなる姿。`RAGE_SHAKE_TIME` 秒で流し、最後の1枚（2秒止めて見せるので 3840×2400）で止まる。無くても動く |
+| angryeye | angryeye_0.png 〜 angryeye_27.png | 鼻から、猫の右目へ移る姿。`RAGE_TO_EYE` 秒で流し、最後の1枚（3840×2400）で `RAGE_EYE` 秒止まる |
+| angryout | angryout_0.png 〜 angryout_35.png | 右目から、下へすべって画面の外へ出る姿。`RAGE_OUT` 秒で流す。`angryeye_` とそろっていない時は、使わずに、飛び出しを逆に流して消える |
+| grumpy | grumpy_0.png 〜 grumpy_79.png | 不機嫌（目を細めた立ち姿。呼吸としっぽ。1秒20枚、4秒でひと回り） |
 
 ## 歩きの絵を替える時
 
