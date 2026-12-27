@@ -39,7 +39,8 @@ RAGE_GAP = 0.25       # 連打とみなすクリックの間隔（秒）。こ�
 RAGE_MARK = 0.3       # 怒りマークを出す「溜め」（秒）
 RAGE_HIDE = 0.15      # 裏へ隠れる時間（秒）
 RAGE_WAIT = 0.25      # 隠れたまま、何も出ない間（秒）
-RAGE_JUMP = 0.63      # 画面の奥から手前へ飛び出してくる時間（秒）。飛びかかりの絵を、この時間で順に出す
+RAGE_JUMP = 0.53      # 画面の奥から手前へ飛び出してくる時間（秒）。飛びかかりの絵を、この時間で順に出す
+RAGE_FADE = 5         # 飛び出しの最初の何枚で、薄い所からはっきりさせるか（奥へ戻る時は逆に消える）
 RAGE_SHAKE = 10       # ぶつかった時の揺れ幅（px）
 RAGE_SHAKE_TIME = 0.2  # 揺れている時間（秒）
 RAGE_HOLD = 2.0       # 揺れがおさまったあと、鼻のドアップのまま止まっている時間（秒）
@@ -154,6 +155,7 @@ class RageOverlay(QWidget):
         self.setAttribute(Qt.WA_ShowWithoutActivating)
         self.area = QRect()
         self.items = []
+        self.opacity = 1.0
 
     def place(self, area, screen):
         """area（実画素）に置く"""
@@ -175,8 +177,9 @@ class RageOverlay(QWidget):
         import ctypes
         ctypes.windll.user32.SetWindowPos(int(self.winId()), 0, a.x(), a.y(), a.width(), a.height(), 0x0010)
 
-    def draw(self, *items):
+    def draw(self, *items, opacity=1.0):
         """items = (絵, 置く場所, はみ出しを切る範囲 か None)。場所は実画素"""
+        self.opacity = opacity
         self.items = items
         self.repaint()
 
@@ -185,6 +188,7 @@ class RageOverlay(QWidget):
         k = 1 / self.devicePixelRatioF() if sys.platform == "win32" else 1
         painter.scale(k, k)
         painter.translate(-self.area.topLeft())
+        painter.setOpacity(self.opacity)
         for pm, rect, clip in self.items:
             painter.setClipping(clip is not None)
             if clip is not None:
@@ -633,7 +637,8 @@ class Pet(QLabel):
             k *= 0.02 * 350 ** u
         c = QRectF(full).center()
         self.overlay.draw((pm, QRectF(c.x() + (box.x() - size.width() / 2) * k + dx, c.y() + (box.y() - size.height() / 2) * k + dy,
-                                      box.width() * k, box.height() * k), None))
+                                      box.width() * k, box.height() * k), None),
+                          opacity=min(1.0, (u * n + 1) / (RAGE_FADE + 1)) if n > 1 else 1.0)
 
     def end_rage(self):
         """不機嫌になって、元の猫に戻る"""
