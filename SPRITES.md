@@ -5,7 +5,7 @@
 
 ## 形式
 
-- 透過 PNG。横幅は 640px（`angryjump_` と `angrymark_` だけ別。高さは普通 480、`drag` は 600、`fall` と真上の絵は 640）
+- 透過 PNG。横幅は 640px（`angryjump_`・`angrynose_`・`angryeye_`・`angryout_`・`angrymark_` は別。高さは普通 480、`drag` は 600、`fall` と真上の絵は 640）
 - **歩きは右向き**で描く（左向きは `〜L_` の絵）。ほかの状態は**正面**で描く（反転しない）
 - 歩いている時につまむ・なでる等をした時の横向きは、`idleside_` `sleepside_` `happyside_` `dragside_`（右向き）
 - 自由探索モードは真上の絵 `topidle_` `topwalk_` `toppunch_`（振りかぶり・当たり・戻り）
@@ -30,7 +30,10 @@
 | land | land_0.png … | 着地 |
 | angry | angry_0.png | 怒りの溜め（身を低くしてにらむ） |
 | angrymark | angrymark_0.png | 頭の上に出す怒りマーク（仮の絵。正方形、余白なし） |
-| angryjump | angryjump_0.png 〜 angryjump_20.png | 画面の奥から飛び出してくる姿。溝を跳びこえる動きを正面から見た21枚（最初の9枚は地面を蹴る所で、大きさは変わらない。足が離れてから近づく）で、番号順に `pet.py` の `RAGE_JUMP` 秒で流す。1920×1200（最後の1枚だけは、2秒止めて見せるので 3840×2400）。最後は鼻のドアップ。枚数は変えてよい |
+| angryjump | angryjump_0.png 〜 angryjump_20.png | 画面の奥から飛び出してくる姿。溝を跳びこえる動きを正面から見た21枚（最初の9枚は地面を蹴る所で、大きさは変わらない。足が離れてから近づく）で、番号順に `pet.py` の `RAGE_JUMP` 秒で流す。1920×1200。最後は鼻のドアップ。枚数は変えてよい |
+| angrynose | angrynose_0.png 〜 angrynose_7.png | `angryjump_` の続き。ぶつかって鼻がつぶれ、当たった所の色が濃くなる姿。`RAGE_SHAKE_TIME` 秒で流し、最後の1枚（2秒止めて見せるので 3840×2400）で止まる。無くても動く |
+| angryeye | angryeye_0.png 〜 angryeye_13.png | 鼻から、猫の右目へ移る姿。`RAGE_TO_EYE` 秒で流し、最後の1枚（3840×2400）で `RAGE_EYE` 秒止まる |
+| angryout | angryout_0.png 〜 angryout_17.png | 右目から、下へすべって画面の外へ出る姿。`RAGE_OUT` 秒で流す。`angryeye_` とそろっていない時は、使わずに、飛び出しを逆に流して消える |
 | grumpy | grumpy_0.png … | 不機嫌（目を細めた立ち姿） |
 
 ## 歩きの絵を替える時
